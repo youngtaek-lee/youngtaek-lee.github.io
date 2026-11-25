@@ -4,3 +4,7 @@ package.json
 assets/perf/
 /js/
 .vite/
+jobsearch/data.json
+
+moneylog/
+enneagram/

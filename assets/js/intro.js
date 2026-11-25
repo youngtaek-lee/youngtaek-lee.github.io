@@ -12,7 +12,7 @@ function initIntro() {
     return;
   }
 
-  document.body.style.overflow = 'hidden';
+  document.documentElement.style.overflowY = 'hidden';
 
   // 오렌지 트레일 레이어 — 인트로 바로 뒤에서 살짝 늦게 따라올라감
   const trail = document.createElement('div');
@@ -36,7 +36,7 @@ function initIntro() {
     tl.kill();
     intro.isConnected && intro.remove();
     trail.isConnected && trail.remove();
-    document.body.style.overflow = '';
+    document.documentElement.style.overflowY = '';
     if (heroSection) gsap.set(heroSection, { clearProps: 'transform,opacity' });
     if (mainEl) gsap.set(mainEl, { clearProps: MAIN_PROPS });
     window.__onCurtainMid?.();
@@ -66,7 +66,7 @@ function initIntro() {
 
   tl.call(() => {
     document.removeEventListener('visibilitychange', onVisible);
-    document.body.style.overflow = '';
+    document.documentElement.style.overflowY = '';
     initHeroEntrance();
   });
 }

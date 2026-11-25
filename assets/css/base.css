@@ -206,11 +206,8 @@ body {
   background-color: var(--color-bg);
   color: var(--color-text);
   line-height: 1.5;
-  scrollbar-width: none;
   transition: background-color 0.35s ease;
 }
-
-body::-webkit-scrollbar { display: none; }
 
 a {
   text-decoration: none;

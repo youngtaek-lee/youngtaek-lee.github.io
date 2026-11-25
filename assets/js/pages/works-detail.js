@@ -54,10 +54,10 @@ const PageWorksDetail = {
           return `
         <section class="wd-gallery">
           <div class="wd-gallery__col">
-            ${col1.map(img => `<img src="${img}" alt="${work.title} 갤러리">`).join('')}
+            ${col1.map(img => `<img src="${img}" alt="${work.title} 갤러리" loading="lazy" decoding="async">`).join('')}
           </div>
           <div class="wd-gallery__col">
-            ${col2.map(img => `<img src="${img}" alt="${work.title} 갤러리">`).join('')}
+            ${col2.map(img => `<img src="${img}" alt="${work.title} 갤러리" loading="lazy" decoding="async">`).join('')}
             ${work.url ? `
             <a href="${work.url}" target="_blank" rel="noopener" class="wd-gallery__next">
               <span class="wd-gallery__next-title">VIEW SITE</span>
