@@ -12,14 +12,13 @@
   mix-blend-mode: difference;
   pointer-events: none;
   z-index: 99999;
-  transform: translate(-50%, -50%);
-  transition: width 0.3s ease, height 0.3s ease;
-  will-change: left, top;
+  margin: -18px 0 0 -18px;
+  transition: scale 0.3s ease;
+  will-change: translate;
 }
 
 .cursor.is-hovering {
-  width: 64px;
-  height: 64px;
+  scale: 1.7778;
 }
 
 @media (hover: none) {
@@ -711,6 +710,7 @@ main {
   font-size: clamp(2rem, min(14vw, calc(50vh - 16rem)), 13rem);
   font-weight: 700;
   font-variation-settings: "wght" 700;
+  contain: layout style;
   letter-spacing: 0;
   line-height: 1.05;
   text-transform: uppercase;

@@ -14,7 +14,8 @@ async function initHeroGlass() {
   let CAP = 0.73;                                     // 대문자 높이 비율 (폰트 로드 후 실측)
   const WEIGHT_MOTION = !matchMedia('(hover: none)').matches;   // 마우스 굵기 모션 (터치 기기에서는 끔)
   const PARALLAX_SPARKLE = 0.3, PARALLAX_TEXT = 0.12;   // 스크롤 한 화면당 이동량(화면 높이 대비). 클수록 속도 차이가 커짐
-  const LOW_SCALE = 0.8, DRAW_GAP = 42;              // 글자 텍스처 해상도·최대 ~24fps. 선명도↑ 부하↑ (0.6 가벼움 / 1.0 무거움)
+  const SPARKLE_ON = true;
+  const LOW_SCALE = 1;
 
   let THREE, RoomEnvironment;
   try {
@@ -64,6 +65,7 @@ async function initHeroGlass() {
   const GLOW_SIZE = 2.0, GLOW_MIX = 0.0, GLOW_CORE = 0.0;   // 라이트 끔 (다시 켜려면 0.26 / 0.1 정도로)                // 빛 크기(최대) / 포인트 컬러가 배경에 섞이는 최대 비율
   // 빛 덩어리는 1/4 해상도 렌더 타깃에 따로 그려 두고(부드러운 그라데이션이라 해상도 차이가 안 보임),
   // 글자 평면과 스파클 굴절은 그 텍스처를 샘플링만 함 → 풀스크린 연산량이 약 1/16
+  const GLOW_ON = GLOW_MIX > 0 || GLOW_CORE > 0;
   const aspectUniform = { value: 1 };
   const glowUniform = { value: null };
   const BG_GLSL = `
@@ -71,7 +73,8 @@ async function initHeroGlass() {
     uniform sampler2D uGlow;
     uniform vec2 uRes;
     uniform vec3 uColFg;
-    vec3 hgBase(vec2 uv) { return texture2D(uGlow, uv).rgb; }`;
+    uniform vec3 uColBg;
+    vec3 hgBase(vec2 uv) { return ${GLOW_ON ? 'texture2D(uGlow, uv).rgb' : 'uColBg'}; }`;
   const glowMat = new THREE.ShaderMaterial({
     uniforms: { uTime: timeUniform, uMouse: mouseUniform, uColBg: colBg, uColGlow: colGlow, uAspect: aspectUniform },
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
@@ -112,7 +115,7 @@ async function initHeroGlass() {
   glowScene.add(glowQuad);
   const glowCam = new THREE.Camera();
   const textMat = new THREE.ShaderMaterial({
-    uniforms: { uBg: bgUniform, uGlow: glowUniform, uRes: resUniform, uColFg: colFg },
+    uniforms: { uBg: bgUniform, uGlow: glowUniform, uRes: resUniform, uColFg: colFg, uColBg: colBg },
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `varying vec2 vUv;\n${BG_GLSL}
       void main() {
@@ -130,8 +133,8 @@ async function initHeroGlass() {
   const letters = [];
   NAME.forEach((line, li) => [...line].forEach(ch => letters.push({ ch, li, cur: WMAX, tgt: WMAX, x: 0, w: 0, cy: 0 })));
 
-  let lowT, TW = 0, TH = 0, fs = 100, bases = [], pad = 30;
-  let colors = { bg: '', fg: '', accent: '' }, dirty = true, lastDraw = 0, lastColorRead = 0;
+  let atlas = null, textRT = null, TW = 0, TH = 0, fs = 100, bases = [], pad = 30;
+  let colors = { bg: '', fg: '', accent: '' }, dirty = true, lastColorRead = 0;
   const bgEls = [document.querySelector('main'), document.body, document.documentElement];
 
   // 스크롤 색상 리빌(GSAP)이 main 배경과 tagline 글자색을 바꾸므로 매 프레임 읽어서 따라감
@@ -148,34 +151,129 @@ async function initHeroGlass() {
     };
   }
 
-  function makeTarget(scale) {
+  const FONT1 = (w, px) => `${Math.round(w)} ${px.toFixed(1)}px Antonio, Anton, "Arial Narrow", sans-serif`;
+  const LEVELS = WEIGHT_MOTION ? 15 : 2;
+  const wAt = k => WMIN + (WMAX - WMIN) * k / (LEVELS - 1);
+  const mctx = document.createElement('canvas').getContext('2d');
+  const glyphChars = [...new Set(NAME.join(''))];
+  const drawChars = glyphChars.filter(c => c.trim());
+  const rowOf = Object.fromEntries(drawChars.map((c, i) => [c, i]));
+  const vis = letters.filter(L => L.ch.trim());
+
+  const igeo = new THREE.InstancedBufferGeometry();
+  const quad = new THREE.PlaneGeometry(1, 1);
+  igeo.index = quad.index;
+  igeo.setAttribute('position', quad.getAttribute('position'));
+  const mkAttr = n => new THREE.InstancedBufferAttribute(new Float32Array(vis.length * n), n).setUsage(THREE.DynamicDrawUsage);
+  const aRect = mkAttr(4), aLo = mkAttr(4), aHi = mkAttr(4), aF = mkAttr(1);
+  igeo.setAttribute('aRect', aRect); igeo.setAttribute('aLo', aLo); igeo.setAttribute('aHi', aHi); igeo.setAttribute('aF', aF);
+  igeo.instanceCount = vis.length;
+  const glyphMat = new THREE.ShaderMaterial({
+    uniforms: { uAtlas: { value: null }, uView: { value: new THREE.Vector2(1, 1) } },
+    vertexShader: `
+      attribute vec4 aRect;
+      attribute vec4 aLo;
+      attribute vec4 aHi;
+      attribute float aF;
+      uniform vec2 uView;
+      varying vec2 vLo;
+      varying vec2 vHi;
+      varying float vF;
+      void main() {
+        vec2 t = position.xy + 0.5;
+        vec2 p = aRect.xy + t * aRect.zw;
+        gl_Position = vec4(p / uView * 2.0 - 1.0, 0.0, 1.0);
+        vLo = aLo.xy + t * aLo.zw;
+        vHi = aHi.xy + t * aHi.zw;
+        vF = aF;
+      }`,
+    fragmentShader: `
+      uniform sampler2D uAtlas;
+      varying vec2 vLo;
+      varying vec2 vHi;
+      varying float vF;
+      void main() {
+        float a = mix(texture2D(uAtlas, vLo).a, texture2D(uAtlas, vHi).a, vF);
+        gl_FragColor = vec4(1.0, 1.0, 1.0, a);
+      }`,
+    transparent: true, depthTest: false, depthWrite: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+  });
+  const glyphMesh = new THREE.Mesh(igeo, glyphMat);
+  glyphMesh.frustumCulled = false;
+  const glyphScene = new THREE.Scene();
+  glyphScene.add(glyphMesh);
+  const glyphCam = new THREE.Camera();
+
+  function buildAtlas(fsA) {
+    const maxTex = renderer.capabilities.maxTextureSize;
+    let gs = LOW_SCALE, gpx, ap, adv, ascent, descent, cellW, cellH, AW, AH;
+    for (let tries = 0; tries < 8; tries++) {
+      gpx = fsA * gs;
+      ap = Math.ceil(gpx * 0.05) + 1;
+      adv = {};
+      let maxAdv = 0;
+      glyphChars.forEach(ch => {
+        adv[ch] = [];
+        for (let k = 0; k < LEVELS; k++) {
+          mctx.font = FONT1(wAt(k), gpx);
+          const a = mctx.measureText(ch).width;
+          adv[ch].push(a);
+          if (a > maxAdv) maxAdv = a;
+        }
+      });
+      mctx.font = FONT1(WMAX, gpx);
+      const mt = mctx.measureText('Hg');
+      ascent = Math.ceil(mt.fontBoundingBoxAscent || gpx * 0.95);
+      descent = Math.ceil(mt.fontBoundingBoxDescent || gpx * 0.3);
+      cellW = Math.ceil(maxAdv) + ap * 2;
+      cellH = ascent + descent + 4;
+      AW = cellW * LEVELS; AH = cellH * Math.max(1, drawChars.length);
+      if (AW <= maxTex && AH <= maxTex) break;
+      gs *= 0.85;
+    }
     const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(TW * scale)); c.height = Math.max(1, Math.round(TH * scale));
+    c.width = AW; c.height = AH;
     const g = c.getContext('2d');
-    g.scale(scale, scale);
+    g.fillStyle = '#fff'; g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    drawChars.forEach((ch, r) => {
+      for (let k = 0; k < LEVELS; k++) {
+        g.font = FONT1(wAt(k), gpx);
+        g.fillText(ch, k * cellW + ap, r * cellH + 2 + ascent);
+      }
+    });
     const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace; tex.generateMipmaps = false;
+    tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
-    return { g, tex };
+    return { tex, adv, ap, ascent, cellW, cellH, AW, AH, gs, fsA };
   }
 
   function setupText() {
     TW = hero.clientWidth; TH = hero.clientHeight;
     if (!TW || !TH) return false;
-    lowT && lowT.tex.dispose();
-    lowT = makeTarget(LOW_SCALE);
-    bgUniform.value = lowT.tex;
+    textRT && textRT.dispose();
+    textRT = new THREE.WebGLRenderTarget(Math.max(1, Math.round(TW * LOW_SCALE)), Math.max(1, Math.round(TH * LOW_SCALE)), {
+      depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    });
+    bgUniform.value = textRT.texture;
+    glyphMat.uniforms.uView.value.set(TW, TH);
 
     pad = isSmall() ? 20 : 30;
-    const g = lowT.g;
-    g.font = FONT(WMAX, 100);
-    const longest = Math.max(...NAME.map(l => [...l].reduce((a, c) => a + g.measureText(c).width, 0)));
+    mctx.font = FONT(WMAX, 100);
+    const longest = Math.max(...NAME.map(l => [...l].reduce((a, c) => a + mctx.measureText(c).width, 0)));
     fs = (TW - pad * 2) / longest * 100;
     const n = NAME.length, gap = () => fs * 0.07;
     const total = () => n * CAP * fs + (n - 1) * gap();
     if (total() > TH * 0.84) fs *= (TH * 0.84) / total();
-    const top = (TH - total()) / 2;                      // 세로 중앙
+    const top = (TH - total()) / 2;
     bases = NAME.map((_, i) => top + CAP * fs + i * (CAP * fs + gap()));
+
+    const fsA = Math.max(16, Math.round(fs));
+    if (!atlas || atlas.fsA !== fsA) {
+      atlas && atlas.tex.dispose();
+      atlas = buildAtlas(fsA);
+      glyphMat.uniforms.uAtlas.value = atlas.tex;
+    }
     dirty = true;
     return true;
   }
@@ -189,36 +287,53 @@ async function initHeroGlass() {
     let changed = false;
     letters.forEach(L => {
       const d2 = (mouse.x - (L.x + L.w / 2)) ** 2 + (mouse.y - L.cy) ** 2;
-      L.tgt = WMAX - (WMAX - WMIN) * Math.exp(-d2 / (2 * sigma * sigma));   // 마우스에 가까울수록 가늘게
+      L.tgt = WMAX - (WMAX - WMIN) * Math.exp(-d2 / (2 * sigma * sigma));
       L.cur += (L.tgt - L.cur) * Math.min(1, dt * 9);
-      const q = Math.round(L.cur / 10);                  // 10단위로 양자화 — 실제 굵기가 바뀔 때만 다시 그림
-      if (q !== L.q) { L.q = q; changed = true; }
+      if (L.drawn === undefined || Math.abs(L.cur - L.drawn) > 0.3) changed = true;
     });
     if (changed) dirty = true;
   }
 
-  function drawText(T) {
-    const g = T.g;
-    g.clearRect(0, 0, TW, TH);
-    g.fillStyle = '#fff'; g.textBaseline = 'alphabetic'; g.textAlign = 'left';   // 알파만 쓰고 색은 셰이더(uColFg)에서
+  function levelOf(w) {
+    const t = Math.min(LEVELS - 1, Math.max(0, (w - WMIN) / (WMAX - WMIN) * (LEVELS - 1)));
+    const k0 = Math.min(LEVELS - 2, Math.floor(t));
+    return [k0, Math.min(1, Math.max(0, t - k0))];
+  }
+
+  function drawText() {
+    const A = atlas;
+    const u = fs / (A.fsA * A.gs);
     NAME.forEach((_, li) => {
       const row = letters.filter(L => L.li === li);
-      row.forEach(L => {                                 // 현재 굵기로 글자 폭 측정
-        g.font = FONT(L.cur, fs);
-        L.w = g.measureText(L.ch).width - fs * 0.03;
+      row.forEach(L => {
+        const [k0, f] = levelOf(L.cur);
+        const a = A.adv[L.ch];
+        L.w = (a[k0] * (1 - f) + a[k0 + 1] * f) * u - fs * 0.03;
       });
-      const total = row.reduce((a, L) => a + L.w, 0);
-      let x = NAME.length === 1 ? (TW - total) / 2       // 한 줄이면 가로 중앙 (굵기가 변해도 중심 유지)
-            : li % 2 === 0 ? pad : TW - pad - total;     // 여러 줄이면 왼쪽/오른쪽 엇갈림
+      const total = row.reduce((s, L) => s + L.w, 0);
+      let x = NAME.length === 1 ? (TW - total) / 2
+            : li % 2 === 0 ? pad : TW - pad - total;
       row.forEach(L => {
         L.x = x; L.cy = bases[li] - CAP * fs / 2;
-        g.font = FONT(L.cur, fs);
-        g.fillText(L.ch, x, bases[li]);
         x += L.w;
       });
     });
-    T.tex.needsUpdate = true;
-    bgUniform.value = T.tex;
+    vis.forEach((L, i) => {
+      const [k0, f] = levelOf(L.cur);
+      const r = rowOf[L.ch];
+      const cellTop = bases[L.li] - (2 + A.ascent) * u;
+      aRect.setXYZW(i, L.x - A.ap * u, TH - (cellTop + A.cellH * u), A.cellW * u, A.cellH * u);
+      const v0 = 1 - (r + 1) * A.cellH / A.AH, dv = A.cellH / A.AH, du = A.cellW / A.AW;
+      aLo.setXYZW(i, k0 * du, v0, du, dv);
+      aHi.setXYZW(i, (k0 + 1) * du, v0, du, dv);
+      aF.setX(i, f);
+      L.drawn = L.cur;
+    });
+    aRect.needsUpdate = aLo.needsUpdate = aHi.needsUpdate = aF.needsUpdate = true;
+    renderer.setRenderTarget(textRT);
+    renderer.setClearColor(0x000000, 0);
+    renderer.render(glyphScene, glyphCam);
+    renderer.setRenderTarget(null);
   }
 
   // ── 4각 스파클 (글라스) ──
@@ -230,7 +345,7 @@ async function initHeroGlass() {
   });
   mat.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, {
-      uBg: bgUniform, uGlow: glowUniform, uRes: resUniform, uOpt: optUniform, uShift: shiftUniform, uColFg: colFg,
+      uBg: bgUniform, uGlow: glowUniform, uRes: resUniform, uOpt: optUniform, uShift: shiftUniform, uColFg: colFg, uColBg: colBg,
     });
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\n' + BG_GLSL + '\nuniform vec3 uOpt;\nuniform vec2 uShift;')
@@ -288,7 +403,7 @@ async function initHeroGlass() {
     geo.computeVertexNormals(); geo.computeBoundingSphere();
   })(0.6, 0.34, 0.65);
   const sparkle = new THREE.Mesh(geo, mat);
-  const holder = new THREE.Group(); holder.add(sparkle); scene.add(holder);   // 중앙 고정
+  const holder = new THREE.Group(); holder.add(sparkle); holder.visible = SPARKLE_ON; scene.add(holder);   // 중앙 고정
 
   function resize() {
     if (!setupText()) return;
@@ -332,7 +447,7 @@ async function initHeroGlass() {
 
   function frame(now) {
     requestAnimationFrame(frame);
-    if (!visible || document.hidden || !lowT) { last = now; return; }
+    if (!visible || document.hidden || !atlas) { last = now; return; }
     const raw = (now - last) / 1000;
     if (tier >= 3 && raw < 0.046) return;               // 최저 단계: 20fps로 제한
     last = now;
@@ -360,10 +475,7 @@ async function initHeroGlass() {
     mouseUniform.value.y += ((m.y + 1) / 2 - mouseUniform.value.y) * Math.min(1, dt * 4);
     updateLetters(dt);
 
-    if (dirty && now - lastDraw >= DRAW_GAP) {            // 저해상도 텍스처, 최대 30fps
-      drawText(lowT);
-      lastDraw = now; dirty = false;
-    }
+    if (dirty) { drawText(); dirty = false; }
 
     // 스파클: 위치는 고정, 마우스 방향으로 기울어지는 각도만 스프링(놓으면 출렁)
     const K = 60, C = 6.5;
@@ -380,9 +492,11 @@ async function initHeroGlass() {
     holder.position.y = p * viewH * PARALLAX_SPARKLE;
     holder.scale.setScalar(1.15 * Math.min(1, camera.aspect * 0.9 + 0.35) * (1 - 0.18 * p));
 
-    renderer.setRenderTarget(glowRT);                   // 1/4 해상도로 빛만 먼저 그림
-    renderer.render(glowScene, glowCam);
-    renderer.setRenderTarget(null);
+    if (GLOW_ON) {
+      renderer.setRenderTarget(glowRT);
+      renderer.render(glowScene, glowCam);
+      renderer.setRenderTarget(null);
+    }
     renderer.render(scene, camera);
   }
 

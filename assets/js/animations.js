@@ -212,14 +212,18 @@ function initFooterWeight() {
     last = now;
     const sigma = 0.17 * big.getBoundingClientRect().width;
     let moving = false;
-    letters.forEach(L => {
-      const b = L.el.getBoundingClientRect();
+    const rects = letters.map(L => L.el.getBoundingClientRect());
+    letters.forEach((L, i) => {
+      const b = rects[i];
       const d2 = (mouse.x - (b.left + b.width / 2)) ** 2 + (mouse.y - (b.top + b.height / 2)) ** 2;
       const tgt = WMAX - (WMAX - WMIN) * Math.exp(-d2 / (2 * sigma * sigma));   // 마우스에 가까울수록 가늘게
       const dv = tgt - L.cur;
       if (Math.abs(dv) > 0.4) moving = true;
       L.cur += dv * Math.min(1, dt * 9);
-      L.el.style.fontVariationSettings = `"wght" ${Math.round(L.cur)}`;
+      L.w = Math.round(L.cur / 10) * 10;
+    });
+    letters.forEach(L => {
+      if (L.w !== L.prev) { L.el.style.fontVariationSettings = `"wght" ${L.w}`; L.prev = L.w; }
     });
     raf = moving ? requestAnimationFrame(tick) : 0;
   }

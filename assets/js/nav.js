@@ -5,10 +5,16 @@ function initCursor() {
   const cursor = document.getElementById('cursor');
   if (!cursor || window.matchMedia('(hover: none)').matches) return;
 
+  let cx = 0, cy = 0, pending = false;
   document.addEventListener('mousemove', (e) => {
-    cursor.style.left = e.clientX + 'px';
-    cursor.style.top  = e.clientY + 'px';
-  });
+    cx = e.clientX; cy = e.clientY;
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      cursor.style.translate = cx + 'px ' + cy + 'px';
+      pending = false;
+    });
+  }, { passive: true });
 
   const hoverEls = 'a, button, [role="button"]';
   document.addEventListener('mouseover', (e) => {
