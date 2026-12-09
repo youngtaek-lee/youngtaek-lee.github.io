@@ -64,9 +64,8 @@ const Router = {
         meta?.description || this._defaultDescription
       );
     } else {
-      this._pendingReveal = null;
-      this._showHome();
-      this._setMeta(this._defaultTitle, this._defaultDescription);
+      this._showSubpage(PageNotFound, path, immediate);
+      this._setMeta(`404 — ${this._defaultTitle}`, this._defaultDescription);
     }
 
     document.body.classList.toggle('is-subpage', !isHome);
